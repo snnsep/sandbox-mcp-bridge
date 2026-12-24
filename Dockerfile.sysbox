@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+#
+# Adds a Docker engine on top of an existing Sandbox MCP image, for use with the
+# Sysbox runtime (--runtime sysbox-runc). BASE_IMAGE can be the published image or
+# a `docker commit` snapshot of a running sandbox, which keeps every tool already
+# installed in it. See docs/sysbox.md.
+ARG BASE_IMAGE=ghcr.io/newnol/sandbox-mcp:latest
+FROM ${BASE_IMAGE}
+
+# A snapshot can hold packages left half-configured by a capability-less runtime;
+# finish them first so the install below starts from a clean dpkg state.
+RUN dpkg --configure -a || true; \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        docker.io docker-buildx docker-compose-v2 iptables \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/sysbox-entrypoint.sh /usr/local/bin/sandbox-entrypoint
+RUN chmod 755 /usr/local/bin/sandbox-entrypoint
+
+ENTRYPOINT ["/usr/local/bin/sandbox-entrypoint"]
+CMD []

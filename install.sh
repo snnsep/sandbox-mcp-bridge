@@ -17,6 +17,18 @@ if [ "$bind_host" = 0.0.0.0 ]; then
 fi
 [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || fail 'SANDBOX_PORT must be between 1 and 65535'
 port=$((10#$port))
+runtime=${SANDBOX_RUNTIME:-runc}
+case "$runtime" in runc|sysbox-runc) ;; *) fail 'SANDBOX_RUNTIME must be runc or sysbox-runc' ;; esac
+cpus=${SANDBOX_CPUS:-2}
+[[ "$cpus" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail 'SANDBOX_CPUS must be a number such as 2 or 1.5'
+memory=${SANDBOX_MEMORY:-2g}
+[[ "$memory" =~ ^[0-9]+[mMgG]$ ]] || fail 'SANDBOX_MEMORY must look like 2g or 512m'
+pids=${SANDBOX_PIDS:-256}
+[[ "$pids" =~ ^[0-9]+$ ]] || fail 'SANDBOX_PIDS must be a whole number'
+volume_prefix=${SANDBOX_VOLUME_PREFIX:-sandbox}
+[[ "$volume_prefix" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'SANDBOX_VOLUME_PREFIX may contain only letters, digits, ., _ and -'
+pull=${SANDBOX_PULL:-always}
+case "$pull" in always|never) ;; *) fail 'SANDBOX_PULL must be always or never' ;; esac
 # A loopback readiness request is meaningful only where the daemon publishes.
 if [[ -n "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]; then
   endpoint=$DOCKER_HOST
@@ -29,6 +41,10 @@ case "$endpoint" in
   *) fail 'Installer requires a local Docker socket context; run it on the Docker host' ;;
 esac
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable or permission was denied'
+if [ "$runtime" = sysbox-runc ]; then
+  [[ $(docker info --format '{{json .Runtimes}}' 2>/dev/null) == *'"sysbox-runc"'* ]] ||
+    fail 'Docker has no sysbox-runc runtime; install Sysbox first: https://github.com/nestybox/sysbox'
+fi
 if docker inspect "$name" >/dev/null 2>&1; then
   fail "Container '$name' already exists. Inspect it with docker ps -a; remove it explicitly before reinstalling. Volumes are preserved."
 fi
@@ -51,15 +67,24 @@ if [ "$mode" = --build ]; then
   [ -f Dockerfile ] || fail 'Run --build from the repository root'
   image=sandbox-mcp:local
   docker build -t "$image" .
+elif [ "$pull" = never ]; then
+  docker image inspect "$image" >/dev/null 2>&1 || fail "Image '$image' is not present locally and SANDBOX_PULL=never"
 else
   docker pull "$image"
 fi
-printf 'Starting %s on %s:%s...\n' "$name" "$bind_host" "$port"
-if ! container_id=$(SANDBOX_TOKEN="$token" docker run -d --name "$name" --init --restart unless-stopped \
-  --cap-drop ALL --cpus 2 --memory 2g --pids-limit 256 \
-  -p "${bind_host}:${port}:8080" -e SANDBOX_TOKEN \
-  -v sandbox-workspace:/workspace -v sandbox-artifacts:/artifacts -v sandbox-data:/data \
-  "$image"); then
+run_args=(-d --name "$name" --init --restart unless-stopped
+  --cpus "$cpus" --memory "$memory" --pids-limit "$pids"
+  -p "${bind_host}:${port}:8080" -e SANDBOX_TOKEN
+  -v "${volume_prefix}-workspace:/workspace" -v "${volume_prefix}-artifacts:/artifacts" -v "${volume_prefix}-data:/data")
+if [ "$runtime" = sysbox-runc ]; then
+  # Sysbox maps container root to an unprivileged host user, so the container keeps its
+  # namespaced capabilities and can run its own Docker daemon. Images live in a volume.
+  run_args+=(--runtime sysbox-runc -v "${volume_prefix}-docker:/var/lib/docker")
+else
+  run_args+=(--cap-drop ALL)
+fi
+printf 'Starting %s on %s:%s (runtime %s)...\n' "$name" "$bind_host" "$port" "$runtime"
+if ! container_id=$(SANDBOX_TOKEN="$token" docker run "${run_args[@]}" "$image"); then
   fail "Docker could not launch '$name'. Check the requested port and 'docker ps -a'. No container or volumes were removed."
 fi
 [[ "$container_id" =~ ^[a-f0-9]{64}$ ]] || fail "Docker did not return a valid container ID for '$name'; check 'docker ps -a'"

@@ -9,7 +9,10 @@ cat > "$tmp/bin/docker" <<'MOCK'
 #!/usr/bin/env bash
 echo "$1" >> "$TRACE"
 case "$1" in
-  info|pull|build) ;;
+  info)
+    if [[ "${2:-}" == --format && "$SCENARIO" == sysbox* ]]; then echo '{"runc":{},"sysbox-runc":{}}'; fi ;;
+  pull|build) ;;
+  image) [[ "$SCENARIO" != missing_image ]] ;;
   context) echo "${ENDPOINT:-unix:///var/run/docker.sock}" ;;
   inspect)
     if [[ "$2" != --format ]]; then [[ "$SCENARIO" == existing ]]; exit; fi
@@ -51,7 +54,8 @@ MOCK
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
 export ID=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-unset DOCKER_HOST DOCKER_CONTEXT SANDBOX_TOKEN SANDBOX_IMAGE SANDBOX_CONTAINER_NAME SANDBOX_BIND_HOST SANDBOX_PORT
+unset DOCKER_HOST DOCKER_CONTEXT SANDBOX_TOKEN SANDBOX_IMAGE SANDBOX_CONTAINER_NAME SANDBOX_BIND_HOST SANDBOX_PORT \
+  SANDBOX_RUNTIME SANDBOX_PULL SANDBOX_VOLUME_PREFIX SANDBOX_CPUS SANDBOX_MEMORY SANDBOX_PIDS
 
 run_case() {
   export SCENARIO=$1 TRACE="$tmp/$1.trace" SANDBOX_STATE_DIR="$tmp/$1.state"
@@ -92,4 +96,37 @@ grep -qxF 'build' "$TRACE"
 grep -qxF '0.0.0.0:18080:8080' "$TRACE.args"
 grep -qF 'Ready: http://127.0.0.1:18080/mcp' "$TRACE.out"
 grep -qF 'Warning: publishing on all IPv4 interfaces' "$TRACE.out"
-echo 'Mock installer: ten scenarios passed.'
+unset SANDBOX_BIND_HOST SANDBOX_PORT
+
+export SANDBOX_RUNTIME=sysbox-runc SANDBOX_PULL=never SANDBOX_IMAGE=sandbox-mcp:sysbox \
+  SANDBOX_VOLUME_PREFIX=sandbox2 SANDBOX_MEMORY=4g SANDBOX_CPUS=3 SANDBOX_PIDS=4096
+run_case sysbox
+[[ $status == 0 ]]
+! grep -qxF pull "$TRACE" || exit 1
+grep -qxF image "$TRACE"
+grep -qxF sysbox-runc "$TRACE.args"
+! grep -qxF -- --cap-drop "$TRACE.args" || exit 1
+grep -qxF sandbox2-docker:/var/lib/docker "$TRACE.args"
+grep -qxF sandbox2-workspace:/workspace "$TRACE.args"
+grep -qxF 4g "$TRACE.args"
+grep -qxF 4096 "$TRACE.args"
+grep -qxF sandbox-mcp:sysbox "$TRACE.args"
+run_case no_runtime # Docker without a sysbox-runc runtime
+[[ $status != 0 ]]
+! grep -qxF run "$TRACE" || exit 1
+run_case missing_image
+[[ $status != 0 ]]
+! grep -qxF run "$TRACE" || exit 1
+unset SANDBOX_RUNTIME SANDBOX_PULL SANDBOX_IMAGE SANDBOX_VOLUME_PREFIX SANDBOX_CPUS SANDBOX_PIDS
+export SANDBOX_MEMORY='2g; rm -rf /'
+run_case bad_memory
+[[ $status != 0 ]]
+[[ ! -f "$TRACE" ]] || ! grep -qxF run "$TRACE" || exit 1
+unset SANDBOX_MEMORY
+
+run_case defaults
+[[ $status == 0 ]]
+grep -qxF -- --cap-drop "$TRACE.args"
+grep -qxF sandbox-workspace:/workspace "$TRACE.args"
+! grep -qxF -- --runtime "$TRACE.args" || exit 1
+echo 'Mock installer: fifteen scenarios passed.'

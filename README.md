@@ -96,7 +96,7 @@ Configuration files containing the token are secrets. Use the actual token, not 
 
 Use `session_id` with `execute_command` to reuse a shell; use `background: true` for a job and poll its `job_id` with `get_command_output` as `task_id`. The MCP transport is stateless; shell sessions are application state and are lost on server restart. Tool schemas are discoverable through `tools/list`.
 
-See [usage and troubleshooting](docs/usage.md), [security](docs/security.md), and [contributing](CONTRIBUTING.md).
+See [usage and troubleshooting](docs/usage.md), [Docker inside the sandbox with Sysbox](docs/sysbox.md), [security](docs/security.md), and [contributing](CONTRIBUTING.md).
 
 ## Configuration
 
